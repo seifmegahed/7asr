@@ -1,0 +1,120 @@
+# BOM Extractor
+
+`bom_extractor.py` parses piping drawing PDFs, extracts BOM rows, maps insulation data, classifies items using a keyword config, and exports:
+
+- CSV table
+- Markdown table
+- Item-number gap report (for QA/manual review)
+
+## Requirements
+
+- Python 3
+- `gs` (Ghostscript)
+- `tesseract`
+
+Check tools:
+
+```bash
+python3 --version
+gs --version
+tesseract --version
+```
+
+## Input
+
+- Put drawing PDFs in `drawings/`.
+- Configure item classes in `item_class_config.json`.
+
+## Usage
+
+```bash
+python3 bom_extractor.py \
+  --drawings-dir drawings \
+  --config item_class_config.json \
+  --out-csv bom_output.csv \
+  --out-md bom_output.md \
+  --gap-report bom_item_gaps.csv
+```
+
+### Optional flags
+
+- `--keep-tmp`: keep intermediate OCR/text files.
+- `--no-progress`: disable progress bar output.
+
+## Outputs
+
+### 1) Main BOM output (`bom_output.csv`, `bom_output.md`)
+
+Columns:
+
+1. `#`
+2. `Test Pack`
+3. `Page No.`
+4. `Is Image Page`
+5. `Line No.`
+6. `ISO No.`
+7. `Subline`
+8. `REV.`
+9. `SHEET`
+10. `Insulation Type`
+11. `INS THK`
+12. `Item`
+13. `DSC`
+14. `Diameter`
+15. `QTY`
+16. `Item No.`
+
+Notes:
+
+- `Test Pack` = source PDF filename (without extension).
+- `Diameter` normalization:
+  - `10X2` -> `10`
+  - `6x4` -> `6`
+  - fractions like `3/4` -> `0.75`
+- `Item` can be blank when no keyword match is found.
+- `Is Image Page=true` helps filter rows that likely need manual verification.
+
+### 2) Gap report (`bom_item_gaps.csv`)
+
+This report highlights missing `Item No.` values within each page group.  
+Use it to quickly identify likely OCR misses.
+
+## Classification config
+
+Current file uses:
+
+```json
+{
+  "classes": {
+    "PIPE": ["pipe", "pipes"],
+    "ELB": ["elb", "elbow"],
+    "45 ELB": ["45° elb", "45 elb", "45 deg elb", "45 degree elbow", "45 elbow", "elbow 45"]
+  }
+}
+```
+
+Supported config shapes:
+
+- `{"classes": {"ITEM": ["kw1", "kw2"]}}`
+- `{"item_classes": [{"item": "ITEM", "keywords": ["kw1"]}]}`
+- `{"ITEM": ["kw1", "kw2"]}`
+
+Matching behavior:
+
+- Case-insensitive substring matching.
+- If multiple keywords match, the most specific (longest keyword) wins.
+
+## Temp files and cleanup
+
+- The script writes intermediates to `.tmp/` (project root).
+- Per-PDF temp folders are auto-deleted after processing.
+- If `.tmp/` becomes empty, it is removed.
+- With `--keep-tmp`, temp folders are preserved.
+
+## Known limitations
+
+- Some fully image-based pages may still miss rows or metadata due to OCR quality.
+- Use both:
+  - `Is Image Page=true` filter
+  - `bom_item_gaps.csv`
+  for manual review prioritization.

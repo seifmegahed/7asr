@@ -1,0 +1,13 @@
+.DS_Store
+__pycache__/
+*.pyc
+
+# Generated outputs
+bom_output.csv
+bom_output.md
+bom_item_gaps.csv
+
+# Temporary workspace used by extractor
+.tmp/
+
+/drawings/

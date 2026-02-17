@@ -1,0 +1,38 @@
+{
+  "classes": {
+    "PIPE": [
+      "pipe",
+      "pipes"
+    ],
+    "ELB": [
+      "elb",
+      "elbow"
+    ],
+    "45 ELB": [
+      "45° elb",
+      "45 elb",
+      "45 deg elb",
+      "45 degree elbow",
+      "45 elbow",
+      "elbow 45"
+    ],
+    "TEE": [
+      "eq te",
+      "tee"
+    ],
+    "REDUCER": [
+      "red te",
+      "reducer"
+    ],
+    "FLG": [
+      "flg",
+      "fig",
+      "flange"
+    ],
+    "VLV": [
+      "valv",
+      "gat",
+      "gate"
+    ]
+  }
+}
