@@ -43,6 +43,7 @@ python3 bom_extractor.py \
 - `--pages`: process only selected page numbers, e.g.:
   - `--pages 61`
   - `--pages 4,61-62`
+- `--skip-image-pages`: skip pages detected as image-only (useful when you only want text-based pages).
 
 ## Outputs
 

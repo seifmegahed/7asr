@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -93,7 +94,11 @@ def print_progress(current: int, total: int, prefix: str = "") -> None:
             print(message, flush=True)
 
 
-def run_checked(cmd: Sequence[str], capture_text: bool = False) -> str:
+def run_checked(
+    cmd: Sequence[str],
+    capture_text: bool = False,
+    progress_label: str = "",
+) -> str:
     try:
         if capture_text:
             return subprocess.check_output(
@@ -101,7 +106,30 @@ def run_checked(cmd: Sequence[str], capture_text: bool = False) -> str:
                 text=True,
                 stderr=subprocess.DEVNULL,
             )
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if progress_label:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            spinner = "|/-\\"
+            tick = 0
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    if rc != 0:
+                        raise subprocess.CalledProcessError(rc, cmd)
+                    if sys.stdout.isatty():
+                        print(f"\r{progress_label} done.", flush=True)
+                    else:
+                        print(f"{progress_label} done.", flush=True)
+                    return ""
+
+                if sys.stdout.isatty():
+                    ch = spinner[tick % len(spinner)]
+                    print(f"\r{progress_label} {ch}", end="", flush=True)
+                elif tick % 20 == 0:
+                    print(f"{progress_label} ...", flush=True)
+                tick += 1
+                time.sleep(0.1)
+        else:
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return ""
     except FileNotFoundError as exc:
         raise RuntimeError(f"Required command not found: {cmd[0]}") from exc
@@ -825,6 +853,7 @@ def process_pdf(
     keep_tmp: bool,
     show_progress: bool,
     page_filter: Optional[set[int]],
+    skip_image_pages: bool,
 ) -> List[Dict[str, str]]:
     test_pack = pdf_path.stem
     rows: List[Dict[str, str]] = []
@@ -871,7 +900,10 @@ def process_pdf(
                     continue
                 selected_pages.append((page_no, text_page))
         else:
-            run_checked(["gs", "-q", "-sDEVICE=txtwrite", "-o", str(text_pattern), str(pdf_path)])
+            run_checked(
+                ["gs", "-q", "-sDEVICE=txtwrite", "-o", str(text_pattern), str(pdf_path)],
+                progress_label=f"[{pdf_path.name}] Rendering text pages",
+            )
             run_checked(
                 [
                     "gs",
@@ -881,7 +913,8 @@ def process_pdf(
                     "-o",
                     str(image_pattern),
                     str(pdf_path),
-                ]
+                ],
+                progress_label=f"[{pdf_path.name}] Rendering page images",
             )
 
             text_pages = sorted(tmp_dir.glob("text-*.txt"))
@@ -904,6 +937,11 @@ def process_pdf(
             raw_text = text_page.read_text(encoding="utf-8", errors="ignore")
             flat = normalize_ws(raw_text)
             is_image_page = len(flat) < 50
+
+            if skip_image_pages and is_image_page:
+                if show_progress:
+                    print_progress(idx, total_pages, prefix=f"[{pdf_path.name}] ")
+                continue
 
             bom_rows: List[Dict[str, str]] = []
             if not is_image_page:
@@ -1039,6 +1077,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default="",
         help="Optional page filter (e.g. '4', '4,61-62'). Applies to each PDF.",
     )
+    parser.add_argument(
+        "--skip-image-pages",
+        action="store_true",
+        help="Skip pages detected as image-only (no text layer).",
+    )
     return parser.parse_args(argv)
 
 
@@ -1078,6 +1121,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 keep_tmp=args.keep_tmp,
                 show_progress=not args.no_progress,
                 page_filter=page_filter,
+                skip_image_pages=args.skip_image_pages,
             )
             all_rows.extend(rows)
             print(f"[info]   extracted rows: {len(rows)}")
