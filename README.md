@@ -40,6 +40,9 @@ python3 bom_extractor.py \
 
 - `--keep-tmp`: keep intermediate OCR/text files.
 - `--no-progress`: disable progress bar output.
+- `--pages`: process only selected page numbers, e.g.:
+  - `--pages 61`
+  - `--pages 4,61-62`
 
 ## Outputs
 
@@ -114,6 +117,7 @@ Matching behavior:
 ## Known limitations
 
 - Some fully image-based pages may still miss rows or metadata due to OCR quality.
+- Non-image pages are parsed from extracted text first; OCR is used as fallback when text parsing yields no rows.
 - Use both:
   - `Is Image Page=true` filter
   - `bom_item_gaps.csv`

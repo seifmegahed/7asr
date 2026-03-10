@@ -62,8 +62,16 @@ OCR_TEXT_ROW_RE = re.compile(
 INS_RE = re.compile(
     r"(?<!\d)(\d+(?:\.\d+)?)\s+([A-Z])\s+((?:\d\s*){1,3})\s+L\s*P\s*S\s*\d"
 )
+INS_SPEC_LINE_RE = re.compile(
+    r"\b\d+\s+(?P<ins>[A-Z])\s+(?P<dia>\d+(?:\.\d+)?)\s+[A-Z]\s+(?P<thk>\d{1,3})\b"
+)
 ISO_BLOCK_RE = re.compile(
     r"\bISO\s+([A-Z]{3})\s+([A-Z0-9]{4})\s+(\d{6})\s+(\d{4})\s+(\d{2})\s+(\d{2})\b"
+)
+TEXT_BOM_ROW_RE = re.compile(
+    r"(?:^|\s{2,})(?P<item>\d{1,3})\s+(?P<body>.+?)\s+"
+    r"(?P<diam>\d+(?:\.\d+)?(?:/\d+)?(?:\s*[xX]\s*\d+(?:\.\d+)?(?:/\d+)?)?)\s+"
+    r"(?P<qty>\d[\d,\.]*)\s*$"
 )
 
 
@@ -149,6 +157,7 @@ def classify_item(desc: str, classifier: List[Tuple[str, List[str]]]) -> str:
 
 
 def normalize_ws(text: str) -> str:
+    text = text.replace("\x00", " ")
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -172,6 +181,9 @@ def parse_diameter_token(token: str) -> Optional[str]:
     if not cleaned:
         return None
 
+    if "X" in cleaned:
+        cleaned = cleaned.split("X", 1)[0]
+
     if re.fullmatch(r"\d+/\d+", cleaned):
         num, den = cleaned.split("/", 1)
         den_val = float(den)
@@ -180,9 +192,6 @@ def parse_diameter_token(token: str) -> Optional[str]:
         val = float(num) / den_val
         out = f"{val:.6f}".rstrip("0").rstrip(".")
         return out
-
-    if "X" in cleaned:
-        cleaned = cleaned.split("X", 1)[0]
 
     if re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
         return cleaned.rstrip("0").rstrip(".") if "." in cleaned else cleaned
@@ -246,16 +255,113 @@ def parse_line_main_diameter(line_no: str) -> Optional[str]:
     return None
 
 
-def parse_insulation_map(flat: str) -> List[Tuple[str, str, str]]:
+def parse_insulation_map(text: str) -> List[Tuple[str, str, str]]:
     # Returns ordered entries as (diameter_norm, ins_type, ins_thk).
     entries: List[Tuple[str, str, str]] = []
+    seen = set()
+
+    flat = normalize_ws(text)
     for m in INS_RE.finditer(flat):
         dia = normalize_output_diameter(m.group(1))
         ins_type = m.group(2).strip()
         thk = "".join(ch for ch in m.group(3) if ch.isdigit())
         if dia and ins_type and thk:
+            key = (dia, ins_type, thk)
+            if key in seen:
+                continue
+            seen.add(key)
             entries.append((dia, ins_type, thk))
+
+    # Newer sheets often keep insulation in the piping-spec row, e.g. "... 5 H 4 H 50".
+    for raw_line in text.splitlines():
+        line = normalize_ws(raw_line)
+        if "-PID-" not in line:
+            continue
+        for m in INS_SPEC_LINE_RE.finditer(line):
+            dia = normalize_output_diameter(m.group("dia"))
+            ins_type = m.group("ins").strip()
+            thk = m.group("thk").strip()
+            if dia and ins_type and thk:
+                key = (dia, ins_type, thk)
+                if key in seen:
+                    continue
+                seen.add(key)
+                entries.append((dia, ins_type, thk))
     return entries
+
+
+def parse_bom_rows_from_text(raw_text: str) -> List[Dict[str, str]]:
+    rows: List[Dict[str, str]] = []
+    seen = set()
+
+    for raw_line in raw_text.splitlines():
+        line_raw = raw_line.replace("\x00", " ").rstrip()
+        if not line_raw.strip():
+            continue
+        m = TEXT_BOM_ROW_RE.search(line_raw)
+        if not m:
+            continue
+
+        item_no = parse_int(m.group("item"))
+        if item_no is None or item_no <= 0 or item_no > 300:
+            continue
+
+        body = normalize_ws(m.group("body"))
+        if not re.search(r"[A-Za-z]", body):
+            continue
+        if item_no > 20:
+            body_tokens = body.split()
+            for i, tok in enumerate(body_tokens[:10]):
+                maybe = parse_int(tok.strip('",;:()[]{}'))
+                if maybe is None or maybe <= 0 or maybe > 300:
+                    continue
+                if i + 1 >= len(body_tokens):
+                    continue
+                nxt = body_tokens[i + 1]
+                if re.search(r"[A-Za-z]", nxt) or "-" in nxt:
+                    item_no = maybe
+                    break
+
+        upper = body.upper()
+        if any(
+            noise in upper
+            for noise in (
+                "POS DESCRIPTION",
+                "BILL OF MATERIAL",
+                "LINE NO",
+                "ISOMETRIC",
+            )
+        ):
+            continue
+        if (
+            "," not in body
+            and "SUPPORT" not in upper
+            and not re.search(r"\b[A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+\b", upper)
+        ):
+            continue
+
+        dsc = normalize_ws(body.split(",", 1)[0])
+        dsc = re.sub(r"^(CONT\.?\s+ON\s+)+", "", dsc, flags=re.IGNORECASE)
+        dsc = re.sub(r"^[^A-Za-z0-9]+", "", dsc)
+        if not dsc:
+            continue
+
+        diameter = normalize_output_diameter(m.group("diam"))
+        qty = m.group("qty").strip()
+        key = (str(item_no), dsc, diameter, qty)
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append(
+            {
+                "Item No.": str(item_no),
+                "DSC": dsc,
+                "Diameter": diameter,
+                "QTY": qty,
+            }
+        )
+
+    return rows
 
 
 def build_insulation_lookup(
@@ -679,12 +785,46 @@ def collect_pdf_paths(drawings_dir: Path) -> List[Path]:
     return unique
 
 
+def parse_page_filter(pages_arg: Optional[str]) -> Optional[set[int]]:
+    if not pages_arg:
+        return None
+
+    pages: set[int] = set()
+    chunks = [chunk.strip() for chunk in pages_arg.split(",") if chunk.strip()]
+    if not chunks:
+        raise ValueError("empty --pages value")
+
+    for chunk in chunks:
+        if "-" in chunk:
+            start_raw, end_raw = chunk.split("-", 1)
+            if not start_raw.strip().isdigit() or not end_raw.strip().isdigit():
+                raise ValueError(f"invalid page range: {chunk}")
+            start = int(start_raw.strip())
+            end = int(end_raw.strip())
+            if start <= 0 or end <= 0:
+                raise ValueError(f"page numbers must be >= 1: {chunk}")
+            if start > end:
+                start, end = end, start
+            pages.update(range(start, end + 1))
+            continue
+
+        if not chunk.isdigit():
+            raise ValueError(f"invalid page token: {chunk}")
+        page = int(chunk)
+        if page <= 0:
+            raise ValueError(f"page numbers must be >= 1: {chunk}")
+        pages.add(page)
+
+    return pages
+
+
 def process_pdf(
     pdf_path: Path,
     classifier: List[Tuple[str, List[str]]],
     temp_root: Path,
     keep_tmp: bool,
     show_progress: bool,
+    page_filter: Optional[set[int]],
 ) -> List[Dict[str, str]]:
     test_pack = pdf_path.stem
     rows: List[Dict[str, str]] = []
@@ -694,30 +834,69 @@ def process_pdf(
     try:
         text_pattern = tmp_dir / "text-%03d.txt"
         image_pattern = tmp_dir / "img-%03d.png"
+        selected_pages: List[Tuple[int, Path]] = []
 
-        run_checked(["gs", "-q", "-sDEVICE=txtwrite", "-o", str(text_pattern), str(pdf_path)])
-        run_checked(
-            [
-                "gs",
-                "-q",
-                "-sDEVICE=pnggray",
-                "-r300",
-                "-o",
-                str(image_pattern),
-                str(pdf_path),
-            ]
-        )
+        if page_filter:
+            for page_no in sorted(page_filter):
+                text_page = tmp_dir / f"text-{page_no:03d}.txt"
+                image_page = tmp_dir / f"img-{page_no:03d}.png"
+                try:
+                    run_checked(
+                        [
+                            "gs",
+                            "-q",
+                            f"-dFirstPage={page_no}",
+                            f"-dLastPage={page_no}",
+                            "-sDEVICE=txtwrite",
+                            "-o",
+                            str(text_page),
+                            str(pdf_path),
+                        ]
+                    )
+                    run_checked(
+                        [
+                            "gs",
+                            "-q",
+                            f"-dFirstPage={page_no}",
+                            f"-dLastPage={page_no}",
+                            "-sDEVICE=pnggray",
+                            "-r300",
+                            "-o",
+                            str(image_page),
+                            str(pdf_path),
+                        ]
+                    )
+                except RuntimeError:
+                    # Skip invalid/unrenderable pages when debugging with --pages.
+                    continue
+                selected_pages.append((page_no, text_page))
+        else:
+            run_checked(["gs", "-q", "-sDEVICE=txtwrite", "-o", str(text_pattern), str(pdf_path)])
+            run_checked(
+                [
+                    "gs",
+                    "-q",
+                    "-sDEVICE=pnggray",
+                    "-r300",
+                    "-o",
+                    str(image_pattern),
+                    str(pdf_path),
+                ]
+            )
 
-        text_pages = sorted(tmp_dir.glob("text-*.txt"))
-        total_pages = len(text_pages)
+            text_pages = sorted(tmp_dir.glob("text-*.txt"))
+            for text_page in text_pages:
+                page_match = re.search(r"(\d+)", text_page.stem)
+                if not page_match:
+                    continue
+                page_no = int(page_match.group(1))
+                selected_pages.append((page_no, text_page))
 
-        for idx, text_page in enumerate(text_pages, start=1):
-            page_match = re.search(r"(\d+)", text_page.stem)
-            if not page_match:
-                continue
-            page_no = int(page_match.group(1))
+        total_pages = len(selected_pages)
+
+        for idx, (page_no, text_page) in enumerate(selected_pages, start=1):
             image_page = tmp_dir / f"img-{page_no:03d}.png"
-            if not image_page.exists():
+            if not text_page.exists() or not image_page.exists():
                 if show_progress:
                     print_progress(idx, total_pages, prefix=f"[{pdf_path.name}] ")
                 continue
@@ -726,7 +905,12 @@ def process_pdf(
             flat = normalize_ws(raw_text)
             is_image_page = len(flat) < 50
 
-            bom_rows = ocr_page_rows(image_path=image_page, is_image_page=is_image_page)
+            bom_rows: List[Dict[str, str]] = []
+            if not is_image_page:
+                bom_rows = parse_bom_rows_from_text(raw_text)
+
+            if not bom_rows:
+                bom_rows = ocr_page_rows(image_path=image_page, is_image_page=is_image_page)
             if is_image_page and len(bom_rows) < 8:
                 hi_image_page = tmp_dir / f"img-hi-{page_no:03d}.png"
                 run_checked(
@@ -751,7 +935,7 @@ def process_pdf(
                 continue
 
             meta = parse_footer_metadata(flat)
-            insulation_entries = parse_insulation_map(flat)
+            insulation_entries = parse_insulation_map(raw_text)
 
             # Fallback for image-only pages: extract footer/insulation context from OCR text.
             if meta is None or not insulation_entries:
@@ -850,6 +1034,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Disable progress bar output.",
     )
+    parser.add_argument(
+        "--pages",
+        default="",
+        help="Optional page filter (e.g. '4', '4,61-62'). Applies to each PDF.",
+    )
     return parser.parse_args(argv)
 
 
@@ -861,6 +1050,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     out_md = Path(args.out_md).resolve()
     gap_report_path = Path(args.gap_report).resolve()
     temp_root = Path.cwd() / ".tmp"
+    try:
+        page_filter = parse_page_filter(args.pages)
+    except ValueError as exc:
+        print(f"[error] invalid --pages: {exc}", file=sys.stderr)
+        return 1
 
     if not drawings_dir.exists() or not drawings_dir.is_dir():
         print(f"[error] drawings directory not found: {drawings_dir}", file=sys.stderr)
@@ -883,6 +1077,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 temp_root=temp_root,
                 keep_tmp=args.keep_tmp,
                 show_progress=not args.no_progress,
+                page_filter=page_filter,
             )
             all_rows.extend(rows)
             print(f"[info]   extracted rows: {len(rows)}")
