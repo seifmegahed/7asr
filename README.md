@@ -89,6 +89,14 @@ If `hybrid-ml` fails at backend init, check:
   - If it still fails, upgrade PaddlePaddle to a newer 3.x build and reinstall `paddlex[ocr]`.
 - If offline, point PaddleOCR/PaddleX to pre-downloaded local model dirs.
 
+## Tests
+
+Run unit tests:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
 ## Outputs
 
 ### 1) Main BOM output (`bom_output.csv`, `bom_output.md`)

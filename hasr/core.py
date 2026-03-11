@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import io
 import re
 import shutil
@@ -44,7 +45,7 @@ ISO_BLOCK_RE = re.compile(
     r"\bISO\s+([A-Z]{3})\s+([A-Z0-9]{4})\s+(\d{6})\s+(\d{4})\s+(\d{2})\s+(\d{2})\b"
 )
 TEXT_BOM_ROW_RE = re.compile(
-    r"(?:^|\s{2,})(?P<item>\d{1,3})\s+(?P<body>.+?)\s+"
+    r"(?:^|\s{2,})\s*(?P<item>\d{1,3})\s+(?P<body>.+?)\s+"
     r"(?P<diam>\d+(?:\.\d+)?(?:/\d+)?(?:\s*[xX]\s*\d+(?:\.\d+)?(?:/\d+)?)?)\s+"
     r"(?P<qty>\d[\d,\.]*)\s*$"
 )
@@ -546,12 +547,18 @@ def parse_item_no_and_desc_from_body(body: str) -> Tuple[Optional[str], Optional
         desc_tokens = tokens[i + 1 :]
         if not desc_tokens:
             continue
-        if not re.search(r"[A-Za-z]", desc_tokens[0]):
+        first_token_has_alpha = bool(re.search(r"[A-Za-z]", desc_tokens[0]))
+        second_token_has_alpha = len(desc_tokens) > 1 and bool(re.search(r"[A-Za-z]", desc_tokens[1]))
+        # Allow descriptors like "90 Elb ..." where the first token is numeric.
+        if not first_token_has_alpha and not second_token_has_alpha:
             continue
         desc = " ".join(desc_tokens).strip(" -|")
         if not desc:
             continue
-        score = len(desc)
+        # Prefer earlier item tokens; OCR often inserts dimension numbers after item no.
+        score = len(desc) - (i * 25)
+        if i == 0:
+            score += 100
         if re.match(r"^(CONT\.?|ON)$", desc_tokens[0], re.IGNORECASE):
             score -= 30
         candidates.append((score, item_no, desc))
