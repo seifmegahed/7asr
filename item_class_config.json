@@ -10,8 +10,8 @@
       "45 elbow",
       "elbow 45"
     ],
-    "TEE": ["eq te", "tee"],
-    "REDUCER": ["red te", "reducer", "Red Coup"],
+    "TEE": ["eq te", "tee", "red te"],
+    "REDUCER": ["reducer", "Red Coup"],
     "FLG": ["flg", "fig", "flange", "WN Fg", "WN Flig"],
     "VLV": ["valv", "gat", "gate", "Glo Fem"]
   }

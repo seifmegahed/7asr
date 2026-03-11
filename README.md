@@ -12,12 +12,24 @@
 - `gs` (Ghostscript)
 - `tesseract`
 
+Optional for local ML hybrid pipeline:
+
+- `paddleocr`
+- `paddlepaddle`
+- `paddlex[ocr]` (required for PaddleOCR 3.x `PPStructureV3`)
+
 Check tools:
 
 ```bash
 python3 --version
 gs --version
 tesseract --version
+```
+
+Install optional local ML backend:
+
+```bash
+pip install paddleocr paddlepaddle "paddlex[ocr]"
 ```
 
 ## Input
@@ -53,9 +65,29 @@ python3 bom_extractor.py \
   - `--pages 4,61-62`
 - `--skip-image-pages`: skip pages detected as image-only (text-layer-empty pages).
   - In this mode, OCR fallback is disabled to keep the run text-only.
+- `--pipeline`: extraction mode.
+  - `classic` (default): current regex/OCR heuristic pipeline.
+  - `hybrid-ml`: local OSS table-structure extraction (PaddleOCR PP-Structure) + rule-based normalization.
+    - Automatically falls back to a lighter table-structure backend when full PPStructureV3 is not compatible.
+- `--ml-lang`: language code for local ML backend (default: `en`).
 - `--out-dir`: output directory for generated files.
   - If no output paths are provided, the script creates `.bom_outputs/bom_<timestamp>/` automatically.
   - Explicit `--out-csv` / `--out-md` / `--gap-report` override `--out-dir` for those files.
+
+Hybrid local ML run example:
+
+```bash
+python3 bom_extractor.py --pipeline hybrid-ml
+```
+
+If `hybrid-ml` fails at backend init, check:
+
+- You installed into the same interpreter you run (`python3 -m pip ...`).
+- For PaddleOCR 3.x, install extras: `python3 -m pip install "paddlex[ocr]"`.
+- If you hit `cannot import name 'fused_rms_norm_ext'`, your Paddle/PaddleX stack is incompatible for full PPStructureV3 modules.
+  - The extractor now tries a table-only/fallback backend automatically.
+  - If it still fails, upgrade PaddlePaddle to a newer 3.x build and reinstall `paddlex[ocr]`.
+- If offline, point PaddleOCR/PaddleX to pre-downloaded local model dirs.
 
 ## Outputs
 
