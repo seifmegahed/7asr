@@ -7,6 +7,7 @@ bom_output.csv
 bom_output.md
 bom_item_gaps.csv
 .bom_outputs/
+bom_outputs/
 
 # Temporary workspace used by extractor
 .tmp/

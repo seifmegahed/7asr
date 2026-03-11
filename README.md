@@ -1,6 +1,6 @@
-# BOM Extractor
+# 7asr
 
-`bom_extractor.py` parses piping drawing PDFs, extracts BOM rows, maps insulation data, classifies items using a keyword config, and exports:
+`7asr` parses piping drawing PDFs, extracts BOM rows, maps insulation data, classifies items using a keyword config, and exports:
 
 - CSV table
 - Markdown table
@@ -39,16 +39,16 @@ pip install paddleocr paddlepaddle "paddlex[ocr]"
 
 ## Usage
 
-No-args quickstart (writes into `.bom_outputs/bom_YYYYMMDD_HHMMSS/`):
+No-args quickstart (writes into `bom_outputs/bom_YYYYMMDD_HHMMSS/`):
 
 ```bash
-python3 bom_extractor.py
+python3 7asr.py
 ```
 
 Explicit paths:
 
 ```bash
-python3 bom_extractor.py \
+python3 7asr.py \
   --drawings-dir drawings \
   --config item_class_config.json \
   --out-csv bom_output.csv \
@@ -71,13 +71,13 @@ python3 bom_extractor.py \
     - Automatically falls back to a lighter table-structure backend when full PPStructureV3 is not compatible.
 - `--ml-lang`: language code for local ML backend (default: `en`).
 - `--out-dir`: output directory for generated files.
-  - If no output paths are provided, the script creates `.bom_outputs/bom_<timestamp>/` automatically.
+  - If no output paths are provided, the script creates `bom_outputs/bom_<timestamp>/` automatically.
   - Explicit `--out-csv` / `--out-md` / `--gap-report` override `--out-dir` for those files.
 
 Hybrid local ML run example:
 
 ```bash
-python3 bom_extractor.py --pipeline hybrid-ml
+python3 7asr.py --pipeline hybrid-ml
 ```
 
 If `hybrid-ml` fails at backend init, check:
