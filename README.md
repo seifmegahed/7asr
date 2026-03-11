@@ -27,6 +27,14 @@ tesseract --version
 
 ## Usage
 
+No-args quickstart (writes into `.bom_outputs/bom_YYYYMMDD_HHMMSS/`):
+
+```bash
+python3 bom_extractor.py
+```
+
+Explicit paths:
+
 ```bash
 python3 bom_extractor.py \
   --drawings-dir drawings \
@@ -43,7 +51,11 @@ python3 bom_extractor.py \
 - `--pages`: process only selected page numbers, e.g.:
   - `--pages 61`
   - `--pages 4,61-62`
-- `--skip-image-pages`: skip pages detected as image-only (useful when you only want text-based pages).
+- `--skip-image-pages`: skip pages detected as image-only (text-layer-empty pages).
+  - In this mode, OCR fallback is disabled to keep the run text-only.
+- `--out-dir`: output directory for generated files.
+  - If no output paths are provided, the script creates `.bom_outputs/bom_<timestamp>/` automatically.
+  - Explicit `--out-csv` / `--out-md` / `--gap-report` override `--out-dir` for those files.
 
 ## Outputs
 

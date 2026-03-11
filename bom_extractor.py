@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -322,11 +323,30 @@ def parse_bom_rows_from_text(raw_text: str) -> List[Dict[str, str]]:
     rows: List[Dict[str, str]] = []
     seen = set()
 
-    for raw_line in raw_text.splitlines():
+    raw_lines = raw_text.splitlines()
+    marker_idx: Optional[int] = None
+    for i, raw in enumerate(raw_lines):
+        line_u = normalize_ws(raw).upper()
+        if "POS DESCRIPTION" in line_u or "BILL OF MATERIAL" in line_u or "BILLOFMATERIAL" in line_u:
+            marker_idx = i
+            break
+
+    if marker_idx is not None:
+        candidate_lines = raw_lines[marker_idx : min(len(raw_lines), marker_idx + 350)]
+    else:
+        candidate_lines = raw_lines
+
+    for raw_line in candidate_lines:
         line_raw = raw_line.replace("\x00", " ").rstrip()
         if not line_raw.strip():
             continue
-        m = TEXT_BOM_ROW_RE.search(line_raw)
+        if not re.search(r"\d", line_raw):
+            continue
+        if not re.search(r"\s\d[\d,\.]*\s*$", line_raw):
+            continue
+        # gs txtwrite lines can be very wide due coordinate dumps; parse only the tail.
+        line_tail = line_raw[-800:]
+        m = TEXT_BOM_ROW_RE.search(line_tail)
         if not m:
             continue
 
@@ -862,13 +882,11 @@ def process_pdf(
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"bom_{test_pack}_", dir=temp_root))
     try:
         text_pattern = tmp_dir / "text-%03d.txt"
-        image_pattern = tmp_dir / "img-%03d.png"
         selected_pages: List[Tuple[int, Path]] = []
 
         if page_filter:
             for page_no in sorted(page_filter):
                 text_page = tmp_dir / f"text-{page_no:03d}.txt"
-                image_page = tmp_dir / f"img-{page_no:03d}.png"
                 try:
                     run_checked(
                         [
@@ -882,19 +900,6 @@ def process_pdf(
                             str(pdf_path),
                         ]
                     )
-                    run_checked(
-                        [
-                            "gs",
-                            "-q",
-                            f"-dFirstPage={page_no}",
-                            f"-dLastPage={page_no}",
-                            "-sDEVICE=pnggray",
-                            "-r300",
-                            "-o",
-                            str(image_page),
-                            str(pdf_path),
-                        ]
-                    )
                 except RuntimeError:
                     # Skip invalid/unrenderable pages when debugging with --pages.
                     continue
@@ -903,18 +908,6 @@ def process_pdf(
             run_checked(
                 ["gs", "-q", "-sDEVICE=txtwrite", "-o", str(text_pattern), str(pdf_path)],
                 progress_label=f"[{pdf_path.name}] Rendering text pages",
-            )
-            run_checked(
-                [
-                    "gs",
-                    "-q",
-                    "-sDEVICE=pnggray",
-                    "-r300",
-                    "-o",
-                    str(image_pattern),
-                    str(pdf_path),
-                ],
-                progress_label=f"[{pdf_path.name}] Rendering page images",
             )
 
             text_pages = sorted(tmp_dir.glob("text-*.txt"))
@@ -926,10 +919,11 @@ def process_pdf(
                 selected_pages.append((page_no, text_page))
 
         total_pages = len(selected_pages)
+        print(f"[info]   parsing pages: {total_pages}")
 
         for idx, (page_no, text_page) in enumerate(selected_pages, start=1):
             image_page = tmp_dir / f"img-{page_no:03d}.png"
-            if not text_page.exists() or not image_page.exists():
+            if not text_page.exists():
                 if show_progress:
                     print_progress(idx, total_pages, prefix=f"[{pdf_path.name}] ")
                 continue
@@ -948,6 +942,29 @@ def process_pdf(
                 bom_rows = parse_bom_rows_from_text(raw_text)
 
             if not bom_rows:
+                if skip_image_pages:
+                    if show_progress:
+                        print_progress(idx, total_pages, prefix=f"[{pdf_path.name}] ")
+                    continue
+                if not image_page.exists():
+                    try:
+                        run_checked(
+                            [
+                                "gs",
+                                "-q",
+                                f"-dFirstPage={page_no}",
+                                f"-dLastPage={page_no}",
+                                "-sDEVICE=pnggray",
+                                "-r300",
+                                "-o",
+                                str(image_page),
+                                str(pdf_path),
+                            ]
+                        )
+                    except RuntimeError:
+                        if show_progress:
+                            print_progress(idx, total_pages, prefix=f"[{pdf_path.name}] ")
+                        continue
                 bom_rows = ocr_page_rows(image_path=image_page, is_image_page=is_image_page)
             if is_image_page and len(bom_rows) < 8:
                 hi_image_page = tmp_dir / f"img-hi-{page_no:03d}.png"
@@ -976,14 +993,34 @@ def process_pdf(
             insulation_entries = parse_insulation_map(raw_text)
 
             # Fallback for image-only pages: extract footer/insulation context from OCR text.
-            if meta is None or not insulation_entries:
-                for ocr_flat in ocr_page_text_candidates(image_page):
-                    if meta is None:
-                        meta = parse_footer_metadata(ocr_flat)
-                    if not insulation_entries:
-                        insulation_entries = parse_insulation_map(ocr_flat)
-                    if meta is not None and insulation_entries:
-                        break
+            if (meta is None or not insulation_entries) and not skip_image_pages:
+                can_ocr_fallback = image_page.exists()
+                if not can_ocr_fallback:
+                    try:
+                        run_checked(
+                            [
+                                "gs",
+                                "-q",
+                                f"-dFirstPage={page_no}",
+                                f"-dLastPage={page_no}",
+                                "-sDEVICE=pnggray",
+                                "-r300",
+                                "-o",
+                                str(image_page),
+                                str(pdf_path),
+                            ]
+                        )
+                        can_ocr_fallback = image_page.exists()
+                    except RuntimeError:
+                        can_ocr_fallback = False
+                if can_ocr_fallback:
+                    for ocr_flat in ocr_page_text_candidates(image_page):
+                        if meta is None:
+                            meta = parse_footer_metadata(ocr_flat)
+                        if not insulation_entries:
+                            insulation_entries = parse_insulation_map(ocr_flat)
+                        if meta is not None and insulation_entries:
+                            break
 
             if meta is None:
                 meta = {
@@ -1049,18 +1086,26 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--out-csv",
-        default="bom_output.csv",
-        help="Output CSV file path.",
+        default="",
+        help="Optional explicit output CSV path.",
     )
     parser.add_argument(
         "--out-md",
-        default="bom_output.md",
-        help="Output Markdown file path.",
+        default="",
+        help="Optional explicit output Markdown path.",
     )
     parser.add_argument(
         "--gap-report",
-        default="bom_item_gaps.csv",
-        help="Output CSV file path for missing item-number gap report.",
+        default="",
+        help="Optional explicit output CSV path for missing item-number gap report.",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default="",
+        help=(
+            "Optional output directory for generated files. If omitted and no explicit output "
+            "paths are provided, a timestamped folder is created under .bom_outputs/."
+        ),
     )
     parser.add_argument(
         "--keep-tmp",
@@ -1089,9 +1134,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     drawings_dir = Path(args.drawings_dir).resolve()
     config_path = Path(args.config).resolve()
-    out_csv = Path(args.out_csv).resolve()
-    out_md = Path(args.out_md).resolve()
-    gap_report_path = Path(args.gap_report).resolve()
     temp_root = Path.cwd() / ".tmp"
     try:
         page_filter = parse_page_filter(args.pages)
@@ -1107,6 +1149,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not pdf_paths:
         print(f"[error] no PDF files found in: {drawings_dir}", file=sys.stderr)
         return 1
+
+    has_explicit_output = any([args.out_csv, args.out_md, args.gap_report])
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    default_out_dir = (Path.cwd() / ".bom_outputs" / f"bom_{timestamp}").resolve()
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else (default_out_dir if not has_explicit_output else None)
+
+    def resolve_out_path(explicit: str, default_name: str) -> Path:
+        if explicit:
+            return Path(explicit).resolve()
+        if out_dir is not None:
+            return (out_dir / default_name).resolve()
+        return Path(default_name).resolve()
+
+    out_csv = resolve_out_path(args.out_csv, "bom_output.csv")
+    out_md = resolve_out_path(args.out_md, "bom_output.md")
+    gap_report_path = resolve_out_path(args.gap_report, "bom_item_gaps.csv")
+    for p in (out_csv, out_md, gap_report_path):
+        p.parent.mkdir(parents=True, exist_ok=True)
 
     classifier = load_classifier(config_path)
     all_rows: List[Dict[str, str]] = []
@@ -1144,6 +1204,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             temp_root.rmdir()
 
     print(f"[done] Total rows: {len(all_rows)}")
+    if out_dir is not None:
+        print(f"[done] Output directory: {out_dir}")
     print(f"[done] CSV: {out_csv}")
     print(f"[done] MD : {out_md}")
     print(f"[done] Gap report: {gap_report_path} ({len(gap_rows)} gap group(s))")
